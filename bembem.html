@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Yandex GeoGuessr</title>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            font-family: Arial, sans-serif;
+            overflow: hidden;
+            background-color: #333;
+        }
+
+        #player-view {
+            width: 100%;
+            height: 100%;
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 1;
+            background-color: #000;
+        }
+
+        #guess-map-container {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 320px;
+            height: 240px;
+            z-index: 100;
+            border: 3px solid white;
+            border-radius: 8px;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.5);
+            transition: all 0.3s ease;
+            background: white;
+        }
+
+        #guess-map-container:hover {
+            width: 500px;
+            height: 400px;
+        }
+
+        #map {
+            width: 100%;
+            height: 100%;
+        }
+
+        #guess-btn {
+            position: absolute;
+            bottom: -50px;
+            left: 0;
+            width: 100%;
+            background-color: #4CAF50;
+            color: white;
+            border: none;
+            padding: 10px;
+            cursor: pointer;
+            font-size: 16px;
+            font-weight: bold;
+            transition: bottom 0.3s;
+        }
+
+        #guess-map-container:hover #guess-btn {
+            bottom: 0;
+        }
+
+        #result-overlay {
+            display: none;
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0, 0, 0, 0.9);
+            color: white;
+            padding: 30px;
+            border-radius: 10px;
+            text-align: center;
+            z-index: 200;
+            border: 1px solid #fff;
+        }
+
+        button.restart-btn {
+            background: #ff9800;
+            border: none;
+            padding: 10px 20px;
+            color: white;
+            font-size: 18px;
+            cursor: pointer;
+            margin-top: 15px;
+            border-radius: 5px;
+        }
+        
+        #loader {
+            position: absolute;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            z-index: 0;
+            font-size: 24px;
+            pointer-events: none;
+        }
+        /* ✅ CSS для history-indicator удалён */
+    </style>
+    
+    <!-- ВСТАВЬТЕ СЮДА ВАШ РЕАЛЬНЫЙ API КЛЮЧ -->
+    <script src="https://api-maps.yandex.ru/2.1/?apikey=27f6e546-3c07-4bea-b285-829417afdf1c&lang=ru_RU" type="text/javascript"></script>
+</head>
+<body>
+
+    <div id="loader">Загрузка панорамы...</div>
+    <div id="player-view"></div>
+
+    <!-- ✅ HTML-плашка истории удалена -->
+
+    <div id="guess-map-container">
+        <div id="map"></div>
+        <button id="guess-btn">СДЕЛАТЬ СТАВКУ</button>
+    </div>
+
+    <div id="result-overlay">
+        <h2 id="score-text">Расстояние: 0 км</h2>
+        <p id="points-text">Очки: 0</p>
+        <button class="restart-btn" onclick="location.reload()">Играть снова</button>
+    </div>
+
+    <script>
+        let playerPanorama;
+        let guessMap;
+        let guessMarker;
+        let actualLocation = null; 
+        let userGuess = null;      
+
+        // Точки для старта
+        const locations = [
+            { lat: 55.755814, lon: 37.617635, name: "Красная площадь, Москва" },
+            { lat: 59.938631, lon: 30.314139, name: "Дворцовая наб., Санкт-Петербург" },
+            { lat: 55.796342, lon: 49.108899, name: "Казань, Кремль" },
+            { lat: 56.838011, lon: 60.597474, name: "Екатеринбург" },
+            { lat: 55.008352, lon: 82.935733, name: "Новосибирск" },
+            { lat: 43.585472, lon: 39.723098, name: "Сочи" },
+            { lat: 43.115542, lon: 131.885494, name: "Владивосток" },
+            { lat: 53.902284, lon: 27.561831, name: "Минск" },
+            { lat: 41.0100, lon: 28.9769, name: "Стамбул" }
+        ];
+
+        const RECENT_HISTORY_KEY = 'geoguessr_recent_locations';
+        const MAX_HISTORY = 4;
+
+        function getRecentLocations() {
+            try {
+                const stored = localStorage.getItem(RECENT_HISTORY_KEY);
+                return stored ? JSON.parse(stored) : [];
+            } catch (e) {
+                console.warn('Ошибка чтения истории:', e);
+                return [];
+            }
+        }
+
+        function saveRecentLocation(index) {
+            try {
+                let recent = getRecentLocations();
+                recent.push(index);
+                if (recent.length > MAX_HISTORY) {
+                    recent = recent.slice(-MAX_HISTORY);
+                }
+                localStorage.setItem(RECENT_HISTORY_KEY, JSON.stringify(recent));
+                // ✅ updateHistoryIndicator() удалён — визуализация не нужна
+            } catch (e) {
+                console.warn('Ошибка сохранения истории:', e);
+            }
+        }
+
+        function getRandomLocation() {
+            const recent = getRecentLocations();
+            const availableIndices = locations
+                .map((_, i) => i)
+                .filter(i => !recent.includes(i));
+            
+            if (availableIndices.length === 0) {
+                console.log('Все локации были использованы, сброс истории');
+                return Math.floor(Math.random() * locations.length);
+            }
+            
+            const randomIndex = availableIndices[Math.floor(Math.random() * availableIndices.length)];
+            return randomIndex;
+        }
+
+        // ✅ Функции updateHistoryIndicator() и clearLocationHistory() удалены
+
+        ymaps.ready(init);
+
+        function init() {
+            guessMap = new ymaps.Map("map", {
+                center: [20, 0],
+                zoom: 1,
+                controls: ['zoomControl']
+            });
+
+            guessMap.events.add('click', function (e) {
+                const coords = e.get('coords');
+                if (guessMarker) guessMap.geoObjects.remove(guessMarker);
+
+                guessMarker = new ymaps.Placemark(coords, { iconCaption: 'Вы тут' }, {
+                    preset: 'islands#redDotIcon'
+                });
+                guessMap.geoObjects.add(guessMarker);
+                userGuess = coords;
+            });
+
+            // ✅ Вызов updateHistoryIndicator() удалён
+            
+            startGameRound();
+            
+            document.getElementById('guess-btn').addEventListener('click', calculateResult);
+        }
+
+        function startGameRound() {
+            const randomIndex = getRandomLocation();
+            const randomLoc = locations[randomIndex];
+            const target = [randomLoc.lat, randomLoc.lon];
+
+            console.log(`Раунд: Панорама возле:`, target, `(${randomLoc.name})`);
+
+            ymaps.panorama.locate(target).done(
+                function (panoramas) {
+                    document.getElementById('loader').style.display = 'none';
+
+                    if (panoramas.length > 0) {
+                        playerPanorama = panoramas[0];
+                        actualLocation = playerPanorama.getPosition();
+
+                        var player = new ymaps.panorama.Player(
+                            'player-view',
+                            playerPanorama,
+                            { 
+                                controls: ['zoomControl', 'fullscreenControl'],
+                                direction: 'auto' 
+                            }
+                        );
+                        
+                        guessMap.setCenter(actualLocation, 2);
+                        
+                        // ✅ Сохранение в историю работает (без визуального обновления)
+                        saveRecentLocation(randomIndex);
+                        
+                    } else {
+                        document.getElementById('loader').innerText = "Панорама не найдена, пробуем другую...";
+                        console.warn(`Панорамы не найдены для: ${randomLoc.name}`);
+                        
+                        setTimeout(() => {
+                            startGameRound();
+                        }, 500);
+                    }
+                },
+                function (error) {
+                    document.getElementById('loader').innerText = "Ошибка API: " + error.message;
+                    console.error(error);
+                }
+            );
+        }
+
+        function calculateResult() {
+            if (!userGuess) {
+                alert("Выберите место на карте!");
+                return;
+            }
+            if (!actualLocation) {
+                alert("Панорама еще не загрузилась!");
+                return;
+            }
+
+            const distance = ymaps.coordSystem.geo.getDistance(actualLocation, userGuess);
+            const distanceKm = Math.round(distance / 1000);
+            
+            let score = Math.round(5000 * Math.exp(-distanceKm / 2000));
+            if (score < 0) score = 0;
+            if (distanceKm < 1) score = 5000;
+
+            document.getElementById('score-text').innerText = `Расстояние: ${distanceKm} км`;
+            document.getElementById('points-text').innerText = `Очки: ${score}`;
+            document.getElementById('result-overlay').style.display = 'block';
+
+            const line = new ymaps.Polyline([actualLocation, userGuess], {}, {
+                strokeColor: "#FF0000",
+                strokeWidth: 4,
+                opacity: 0.8
+            });
+            
+            const actualMarker = new ymaps.Placemark(actualLocation, { iconCaption: 'Старт' }, {
+                preset: 'islands#greenCircleIcon'
+            });
+
+            guessMap.geoObjects.add(line);
+            guessMap.geoObjects.add(actualMarker);
+            
+            guessMap.setBounds(guessMap.geoObjects.getBounds(), {
+                checkZoomRange: true,
+                zoomMargin: 20
+            });
+        }
+    </script>
+</body>
+</html>
